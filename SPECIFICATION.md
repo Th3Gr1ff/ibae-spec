@@ -88,7 +88,7 @@ Ledger entries are immutable once written. The ledger is the ground truth for po
 
 Purpose envelopes constrain what an agent can do per action. Delta detection flags anomalous behavioral patterns. Neither tracks the **cumulative real-world effect** of permitted actions across a session or across multiple agents in a workflow.
 
-The composition attack: five agents each approve a $50K payment within their individual envelopes. Each action is structurally valid. Each session's behavioral pattern is normal. The $250K aggregate exceeds the operational budget, and no enforcement layer caught it.
+Without containment, the composition attack is undetectable: five agents each approve a $50K payment within their individual envelopes. Each action is structurally valid. Each session's behavioral pattern is normal. No per-action check fires. No delta detector flags drift. The $250K aggregate exceeds the operational budget, and no enforcement layer caught it because none was measuring the aggregate.
 
 The **containment layer** tracks cumulative effects by type (financial, data access, outbound communications, credential operations) across all agents sharing a session boundary. It enforces aggregate thresholds defined by the operator, blocking actions that would push the cumulative effect past the configured limit. In OSSTMM terms, this is the **Containment** control: restricting the cumulative impact of what agents do, distinct from Subjugation (restricting what they can do per action).
 
@@ -106,6 +106,7 @@ A purpose token is a signed JWT with the following claims:
 | `role` | string | yes | Role ceiling (maps to policy-defined permission set) |
 | `provenance` | string | yes | Origin of the agent's identity (IdP, orchestrator, deployment context) |
 | `purpose` | string | yes | Declared purpose identifier (must match a policy-defined envelope) |
+| `session_id` | string | yes | Session identifier assigned by the orchestrator at token mint. Binds the agent to a containment boundary (Section 6A). The gateway uses this claim for aggregate effect tracking. Agents cannot self-assign or override session_id; it is set by the orchestrator and signed into the token. In multi-tenant deployments, session_id MUST be globally unique or scoped as a composite key (tenant_id, session_id). |
 | `exp` | number | yes | Expiration timestamp (Unix epoch). Defines the purpose window. |
 | `cnf` | object | yes | Confirmation claim per RFC 7800. Must contain `jkt`: the base64url-encoded SHA-256 thumbprint of the agent's ephemeral public key, computed per RFC 7638. |
 
@@ -365,8 +366,12 @@ Each action that passes the envelope check may carry an **effect annotation** in
 | `data_write` | Creates or modifies records in a system of record | Record count | EHR documentation write, database update |
 | `data_delete` | Removes or marks records for deletion | Record count | Record purge, account deactivation |
 | `outbound_comm` | Sends a message to an external recipient | Message count | Email send, API callback, webhook fire |
-| `credential` | Creates, modifies, or exercises access credentials | Operation count | API key generation, permission grant |
+| `credential_create` | Creates or modifies access credentials (identity-expansion event with persistent consequences) | Operation count | API key generation, permission grant, role assignment |
+| `credential_exercise` | Exercises existing credentials in a non-routine context | Operation count | Cross-account access, privilege escalation, service-account impersonation |
 | `resource` | Provisions or deprovisions infrastructure | Resource count | VM creation, storage allocation |
+| `compute` | Consumes CPU, GPU, or inference cycles | Compute-hours or token count | LLM inference calls, batch processing jobs, GPU workload submission |
+| `network` | Transfers data volume across a boundary | Bytes | Bulk data export, file upload to external service, API response streaming |
+| `decision` | Commits an irreversible state transition | Count of irreversible acts | Regulatory filing, contract execution, account termination (distinct from `financial` because clawback semantics differ) |
 
 The taxonomy is extensible. Deployments add domain-specific effect types (e.g., `clinical_order` for healthcare, `trade_execution` for finance) in the policy file.
 
@@ -386,6 +391,29 @@ allowed:
 ```
 
 The `extract` field uses JSONPath to pull the effect value from the request body. For non-JSON payloads, implementations may support XPath, regex, or custom extractors.
+
+#### Effect Value Integrity
+
+The extracted effect value originates from the request body, which is agent-controlled. Three integrity risks apply:
+
+1. **Downstream divergence.** Fees, currency conversion, or rounding at the downstream service may cause the actual committed effect to exceed the extracted value.
+2. **Parameter smuggling.** Values overridable via query string, form fields, or headers that the extractor does not inspect.
+3. **Compromised agent.** A prompt-injected agent may craft request bodies to understate effect values.
+
+Mitigations (at least one MUST be implemented):
+
+- **Per-action effect cap.** The `effect` annotation supports an optional `max_per_action` field. Any extracted value exceeding this cap is replaced with the cap value for containment purposes and flagged in the ledger. This bounds the damage from extraction manipulation.
+- **Response-side cross-check.** After forwarding, the gateway extracts the committed effect from the downstream response (using a separate `response_extract` field) and compares it to the request-side extraction. If the response value exceeds the request value, the difference is added to the session effect ledger retroactively and evaluated against thresholds.
+- **Ground-truth reconciliation.** Periodic reconciliation against an authoritative source (e.g., the payment processor's settlement ledger) to detect cumulative drift between extracted and actual effects.
+
+```yaml
+effect:
+  type: financial
+  unit: usd
+  extract: "$.amount"
+  max_per_action: 75000.00
+  response_extract: "$.committed_amount"
+```
 
 Actions without an `effect` annotation pass through with no containment evaluation. The operator decides which actions carry effect annotations.
 
@@ -415,9 +443,12 @@ The **session effect ledger** is a running tally of cumulative effects for each 
 Properties:
 
 - **Session scope.** The ledger tracks effects across all agents operating under the same session ID. Multi-agent workflows that share a session ID share a containment boundary. Containment is per-session, not per-agent.
-- **Windowed.** Effects accumulate within a time window (operator-configured, default 1 hour). When the window expires, counters reset.
+- **Windowed.** Effects accumulate within a time window (operator-configured, default 1 hour). Two window modes are defined:
+  - **Sliding** (default for `financial`, `credential`, and `data_delete` effect types): The window trails each new action. At evaluation time, the gateway sums all effects within the last `window_seconds` from the current timestamp. No boundary race: an effect near a window edge is always counted against subsequent actions within range.
+  - **Tumbling** (default for `data_read`, `outbound_comm`, `resource`): Fixed-interval windows aligned to clock time. Cheaper to implement (single counter per window, reset on boundary). Operators choosing tumbling for financial effects MUST be aware of the boundary race: $50K at T-1s and $50K at T+1s across a window boundary reads as two separate $50K windows, not one $100K aggregate. The `window_mode` field in the containment policy overrides the default: `window_mode: sliding` or `window_mode: tumbling`.
 - **Agent attribution.** The ledger tracks which agent contributed which portion of the aggregate, for forensics and per-agent sub-limits.
 - **Write-only for agents.** Agents cannot read the session effect ledger. An injected prompt cannot query cumulative state to calibrate below the threshold. The ledger is visible only to the gateway and to operators.
+- **Reconstructable from audit ledger.** Every effect contribution (the effect type, extracted value, and session total after the action) MUST be written to the audit ledger (Section 7) as part of the enforcement entry. An operator performing a post-incident walk MUST be able to reconstruct the session effect ledger state at any timestamp from the audit ledger alone, without access to the live session effect ledger. Implementations SHOULD also write window-boundary entries (window open/close timestamps and final totals) for efficient reconstruction.
 
 ### 6A.3 Containment Policies
 
@@ -453,6 +484,8 @@ The containment boundary is the **session ID**. The orchestration layer controls
 | **Isolated sessions** | Each agent gets its own session ID | Independent agents with independent budgets. |
 | **Hierarchical sessions** | Parent session with child sessions per agent | Per-agent budget AND workflow total budget. |
 
+In multi-tenant deployments, session_id uniqueness is a per-tenant assumption. Implementations MUST use a composite key (tenant_id, session_id) for session effect ledger lookups to prevent cross-tenant session_id collision. The session_id claim in the purpose token (Section 3.1) carries this requirement.
+
 ### 6A.5 Interaction with Delta Detection
 
 Containment and delta detection are complementary:
@@ -461,6 +494,8 @@ Containment and delta detection are complementary:
 - **Delta detection** catches unknown-bad patterns: "this session is concentrating on a single resource." Probabilistic. Does not require predefined thresholds.
 
 An action can pass containment but trigger a delta flag. An action can trigger containment but show no delta anomaly. Both signals feed the same escalation ladder.
+
+Containment denials SHOULD be fed into the delta detector as a distinct signal type (`DENIED_CONTAINMENT`). A session that repeatedly attempts actions exceeding containment thresholds is exhibiting drift behavior even though no actions are forwarded. A pattern of 10 payment attempts with 8 containment denials is a stronger drift signal than 2 successful payments.
 
 ### 6A.6 OSSTMM Control Mapping
 
@@ -656,7 +691,7 @@ These are implementation-specific and may vary across vendors, deployments, and 
 
 ## Attribution
 
-IBAE is grounded in the security measurement framework of the **Open Source Security Testing Methodology Manual (OSSTMM)**, maintained by the **Institute for Security and Open Methodologies (ISECOM)**. The OSSTMM concepts of Trust as measurable debt, operational controls (Confinement, Scrutiny, Tethering), and Risk Assessment Values (RAV) inform the protocol's design philosophy: security as a measurable, reducible quantity rather than a binary trust decision.
+IBAE is grounded in the security measurement framework of the **Open Source Security Testing Methodology Manual (OSSTMM 3)**, maintained by the **Institute for Security and Open Methodologies (ISECOM)**. The control vocabulary in this specification (Subjugation, Containment, Authentication, Indemnification, Continuity, Resilience) uses OSSTMM 3 terminology. OSSTMM 4 is under active development by ISECOM; future revisions of this specification will re-map to OSSTMM 4 vocabulary as that standard stabilizes. The core concepts of Trust as measurable debt, operational controls, and Risk Assessment Values (RAV) inform the protocol's design philosophy: security as a measurable, reducible quantity rather than a binary trust decision.
 
 ---
 
