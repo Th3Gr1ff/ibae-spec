@@ -400,7 +400,7 @@ The extracted effect value originates from the request body, which is agent-cont
 2. **Parameter smuggling.** Values overridable via query string, form fields, or headers that the extractor does not inspect.
 3. **Compromised agent.** A prompt-injected agent may craft request bodies to understate effect values.
 
-Mitigations (at least one MUST be implemented):
+Mitigations (at least one MUST be implemented; for effects with high clawback cost such as `financial`, `credential_create`, and `decision`, `response_extract` or ground-truth reconciliation SHOULD be preferred over `max_per_action` alone):
 
 - **Per-action effect cap.** The `effect` annotation supports an optional `max_per_action` field. Any extracted value exceeding this cap is replaced with the cap value for containment purposes and flagged in the ledger. This bounds the damage from extraction manipulation.
 - **Response-side cross-check.** After forwarding, the gateway extracts the committed effect from the downstream response (using a separate `response_extract` field) and compares it to the request-side extraction. If the response value exceeds the request value, the difference is added to the session effect ledger retroactively and evaluated against thresholds.
@@ -444,7 +444,7 @@ Properties:
 
 - **Session scope.** The ledger tracks effects across all agents operating under the same session ID. Multi-agent workflows that share a session ID share a containment boundary. Containment is per-session, not per-agent.
 - **Windowed.** Effects accumulate within a time window (operator-configured, default 1 hour). Two window modes are defined:
-  - **Sliding** (default for `financial`, `credential`, and `data_delete` effect types): The window trails each new action. At evaluation time, the gateway sums all effects within the last `window_seconds` from the current timestamp. No boundary race: an effect near a window edge is always counted against subsequent actions within range.
+  - **Sliding** (default for `financial`, `credential_create`, and `data_delete` effect types): The window trails each new action. At evaluation time, the gateway sums all effects within the last `window_seconds` from the current timestamp. No boundary race: an effect near a window edge is always counted against subsequent actions within range. Implementation note: naive summation requires a full scan per evaluation. At high event rates, implementations SHOULD use an evicting data structure (ring buffer or timestamp-keyed deque with pruning) to bound evaluation cost.
   - **Tumbling** (default for `data_read`, `outbound_comm`, `resource`): Fixed-interval windows aligned to clock time. Cheaper to implement (single counter per window, reset on boundary). Operators choosing tumbling for financial effects MUST be aware of the boundary race: $50K at T-1s and $50K at T+1s across a window boundary reads as two separate $50K windows, not one $100K aggregate. The `window_mode` field in the containment policy overrides the default: `window_mode: sliding` or `window_mode: tumbling`.
 - **Agent attribution.** The ledger tracks which agent contributed which portion of the aggregate, for forensics and per-agent sub-limits.
 - **Write-only for agents.** Agents cannot read the session effect ledger. An injected prompt cannot query cumulative state to calibrate below the threshold. The ledger is visible only to the gateway and to operators.
@@ -502,9 +502,9 @@ Containment denials SHOULD be fed into the delta detector as a distinct signal t
 | IBAE Component | OSSTMM Control Type | Function |
 |----------------|---------------------|----------|
 | Action Envelope (Section 4) | Subjugation | Restrict what the agent can do per action |
-| Delta Detection (Section 6) | Scrutiny | Monitor behavioral patterns for anomaly |
+| Delta Detection (Section 6) | Resilience | Detect and recover from behavioral drift |
 | **Containment (Section 6A)** | **Containment** | **Restrict cumulative impact across actions and agents** |
-| Audit Ledger (Section 7) | Accountability | Forensic record of all enforcement decisions |
+| Audit Ledger (Section 7) | Non-Repudiation | Immutable proof of enforcement decisions |
 | DPoP Binding (Section 3) | Authentication | Prove agent identity per request |
 
 ---
