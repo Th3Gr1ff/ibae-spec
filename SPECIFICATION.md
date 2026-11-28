@@ -101,7 +101,13 @@ A purpose token is a signed JWT with the following claims:
 | `exp` | number | yes | Expiration timestamp (Unix epoch). Defines the purpose window. |
 | `cnf` | object | yes | Confirmation claim per RFC 7800. Must contain `jkt`: the base64url-encoded SHA-256 thumbprint of the agent's ephemeral public key, computed per RFC 7638. |
 
-The token is signed by the **token issuer** (the identity provider or wrapping issuer in the deployment). The signing algorithm must be asymmetric (RS256, ES256, or equivalent). The gateway validates the signature against the issuer's published JWKS.
+The token is signed by the **token issuer** (the identity provider or wrapping issuer in the deployment). The signing algorithm must be asymmetric. Supported algorithm families:
+
+- **Classical:** RS256 (RSA PKCS#1 v1.5), ES256 (ECDSA P-256)
+- **Post-Quantum:** ML-DSA-65 or ML-DSA-87 (NIST FIPS 204, formerly CRYSTALS-Dilithium)
+- **Hybrid:** Composite signatures combining a classical and post-quantum algorithm (e.g., ES256 + ML-DSA-65) for transitional deployments
+
+The gateway validates the signature against the issuer's published JWKS. The `alg` header in the JWT identifies the algorithm; the gateway MUST reject tokens signed with symmetric algorithms or algorithms not in its configured allow-list.
 
 **Purpose window:** The token's `exp` defines a window (recommended default: 60 seconds) during which the token is valid for multiple requests under the same purpose. The agent does not need a new token for each request within the window. This bounds the load on the token issuer to one mint per purpose per window, not one per request.
 
@@ -408,7 +414,33 @@ When correctly deployed, IBAE provides:
 
 ---
 
-## 10. What This Spec Does Not Cover
+## 10. Post-Quantum Cryptography Readiness
+
+IBAE's token architecture is algorithm-agnostic by design. The purpose token and DPoP proof are standard JWTs; the cryptographic binding is carried in the `alg` header and the key material in JWKS. Upgrading from classical to post-quantum signing requires changing the key generation and the `alg` identifier. The token format, the DPoP binding pattern, the enforcement pipeline, and the policy schema remain unchanged.
+
+### 10.1 Migration Path
+
+1. **Phase 1 (Current):** Deploy with RS256 or ES256. This is the baseline.
+2. **Phase 2 (Transitional):** Deploy with hybrid composite signatures (classical + PQC). Both algorithms must verify for the token to be accepted. This protects against "harvest now, decrypt later" attacks while maintaining backward compatibility with classical-only verifiers in the chain.
+3. **Phase 3 (Post-Quantum):** Deploy with ML-DSA-65 or ML-DSA-87 as the sole signing algorithm once PQC libraries and infrastructure are mature.
+
+### 10.2 Implementation Guidance
+
+- The gateway's algorithm allow-list (Section 3.1) controls which algorithms are accepted. Operators add PQC algorithms to the allow-list when ready; no protocol changes are needed.
+- JWKS endpoints publish PQC public keys using the same structure, with `kty` and `alg` values per the JOSE PQC registrations (draft-ietf-jose-dilithium-00 or successor).
+- DPoP ephemeral key pairs may use ML-DSA independently of the purpose token's signing algorithm. A deployment can use RS256 for long-lived issuer keys and ML-DSA for ephemeral DPoP keys, or vice versa.
+- The append-only ledger records the algorithm used for each token and proof, providing a migration audit trail.
+
+### 10.3 Reference
+
+- **NIST FIPS 204:** Module-Lattice-Based Digital Signature Standard (ML-DSA), August 2024.
+- **NIST FIPS 203:** Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM), August 2024.
+- **RFC 9449:** OAuth 2.0 Demonstrating Proof of Possession (DPoP).
+- **draft-ietf-jose-dilithium:** JOSE algorithm registrations for ML-DSA.
+
+---
+
+## 11. What This Spec Does Not Cover
 
 This specification defines the open protocol: token format, enforcement pipeline, policy schema, delta-detection interface, and ledger schema. It does not define:
 

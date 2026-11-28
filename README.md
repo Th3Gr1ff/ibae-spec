@@ -41,6 +41,12 @@ This repository includes a reference implementation of the IBAE protocol:
 
 - **`red_team/`** — Deny-on-delta attack tree analysis.
 
+## Post-Quantum Cryptography Ready
+
+IBAE's token architecture is algorithm-agnostic. The protocol supports classical signing (RS256, ES256), post-quantum signing (ML-DSA-65/ML-DSA-87 per NIST FIPS 204), and hybrid composite signatures for transitional deployments. Upgrading from classical to PQC is a key and algorithm change, not an architecture change. See Section 10 of the specification.
+
+Set `IBAE_SIGNING_ALGORITHM` to configure the signing algorithm at deployment time (default: `RS256`).
+
 ## Verification Chain
 
 1. JWKS-verify the access token

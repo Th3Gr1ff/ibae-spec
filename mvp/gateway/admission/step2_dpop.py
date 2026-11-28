@@ -1,14 +1,18 @@
 """
 Step 2 (v1.1 §6.2): DPoP Proof Verification.
 Verify the DPoP proof-of-possession per RFC 9449 and confirm cnf.jkt binding.
+Supports classical (RSA, EC) and post-quantum (ML-DSA) key types.
 """
 import hashlib
 import base64
+import json
 from typing import Any
 
 import jwt
 from jwt.algorithms import RSAAlgorithm, ECAlgorithm
 from fastapi import HTTPException
+
+PQC_ALGORITHMS = {"ML-DSA-65", "ML-DSA-87"}
 
 
 def _jwk_thumbprint_sha256(jwk: dict[str, Any]) -> str:
@@ -19,6 +23,11 @@ def _jwk_thumbprint_sha256(jwk: dict[str, Any]) -> str:
         canonical = (
             f'{{"crv":"{jwk["crv"]}","kty":"EC",'
             f'"x":"{jwk["x"]}","y":"{jwk["y"]}"}}'
+        )
+    elif jwk.get("kty") == "ML-DSA":
+        canonical = (
+            f'{{"alg":"{jwk["alg"]}","kty":"ML-DSA",'
+            f'"pub":"{jwk["pub"]}"}}'
         )
     else:
         raise ValueError(f"unsupported_kty:{jwk.get('kty')}")
@@ -51,18 +60,40 @@ def validate(ctx: dict[str, Any]) -> dict[str, Any]:
         raise e
 
     try:
-        if dpop_jwk.get("kty") == "RSA":
+        dpop_alg = dpop_header.get("alg", "ES256")
+        if dpop_alg in PQC_ALGORITHMS:
+            parts = dpop.split(".")
+            if len(parts) != 3:
+                raise ValueError("malformed DPoP JWT")
+            header_b64, payload_b64, sig_b64 = parts
+            message = f"{header_b64}.{payload_b64}".encode()
+            padding = lambda s: s + "=" * (4 - len(s) % 4) if len(s) % 4 else s
+            signature = base64.urlsafe_b64decode(padding(sig_b64))
+            pub_bytes = base64.urlsafe_b64decode(padding(dpop_jwk["pub"]))
+            from oqs import Signature
+            _alg_map = {"ML-DSA-65": "Dilithium3", "ML-DSA-87": "Dilithium5"}
+            sig = Signature(_alg_map[dpop_alg])
+            if not sig.verify(message, signature, pub_bytes):
+                raise ValueError("PQC DPoP signature verification failed")
+            dpop_claims = json.loads(base64.urlsafe_b64decode(padding(payload_b64)))
+        elif dpop_jwk.get("kty") == "RSA":
             public_key = RSAAlgorithm.from_jwk(dpop_jwk)
+            dpop_claims = jwt.decode(
+                dpop,
+                key=public_key,
+                algorithms=[dpop_alg],
+                options={"verify_aud": False, "verify_iss": False},
+            )
         elif dpop_jwk.get("kty") == "EC":
             public_key = ECAlgorithm.from_jwk(dpop_jwk)
+            dpop_claims = jwt.decode(
+                dpop,
+                key=public_key,
+                algorithms=[dpop_alg],
+                options={"verify_aud": False, "verify_iss": False},
+            )
         else:
             raise ValueError(f"unsupported_kty:{dpop_jwk.get('kty')}")
-        dpop_claims = jwt.decode(
-            dpop,
-            key=public_key,
-            algorithms=[dpop_header.get("alg", "ES256")],
-            options={"verify_aud": False, "verify_iss": False},
-        )
     except Exception as ex:
         e = HTTPException(
             status_code=401,
