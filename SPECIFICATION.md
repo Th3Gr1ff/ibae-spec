@@ -2,7 +2,7 @@
 
 ## An Open Specification for Purpose-Scoped Security in AI Agent Runtimes
 
-**Version:** 0.1 (Draft for Review)
+**Version:** 0.2 (Draft for Review)
 **Authors:** ISECOM / Griffin Cyber Solutions
 **License:** Creative Commons Attribution-ShareAlike 3.0 (CC BY-SA 3.0)
 **Status:** Draft
@@ -84,6 +84,14 @@ Every enforcement decision (permit, deny, flag) is written to an **append-only l
 
 Ledger entries are immutable once written. The ledger is the ground truth for post-incident analysis, compliance reporting, and RAV (Risk Assessment Value) computation.
 
+### 2.6 Aggregate Effect Containment
+
+Purpose envelopes constrain what an agent can do per action. Delta detection flags anomalous behavioral patterns. Neither tracks the **cumulative real-world effect** of permitted actions across a session or across multiple agents in a workflow.
+
+The composition attack: five agents each approve a $50K payment within their individual envelopes. Each action is structurally valid. Each session's behavioral pattern is normal. The $250K aggregate exceeds the operational budget, and no enforcement layer caught it.
+
+The **containment layer** tracks cumulative effects by type (financial, data access, outbound communications, credential operations) across all agents sharing a session boundary. It enforces aggregate thresholds defined by the operator, blocking actions that would push the cumulative effect past the configured limit. In OSSTMM terms, this is the **Containment** control: restricting the cumulative impact of what agents do, distinct from Subjugation (restricting what they can do per action).
+
 ---
 
 ## 3. Token Specification
@@ -153,15 +161,19 @@ For each inbound request, the gateway executes the following steps in order:
 
 3. **Envelope check.** Look up the action envelope for the token's `purpose` in the policy file. Check whether the requested tool, method, and path are permitted by the envelope. If not, deny.
 
-4. **Content scanning (optional, implementation-defined).** Scan outbound request parameters for content-layer threats (prompt injection, data exfiltration markers, social engineering patterns). This layer is implementation-specific and not required by the base protocol.
+4. **Effect classification.** If the matched envelope rule carries an `effect` annotation (Section 6A.1), extract the effect value from the request body and classify the action by effect type. Actions without effect annotations skip to step 6.
 
-5. **Forward or deny.** If all checks pass, forward the request to the downstream service. If any check fails, return a structured error to the agent and log the denial.
+5. **Containment check.** Evaluate the classified effect against the session effect ledger and containment policies (Section 6A.3). If the cumulative effect would exceed the configured threshold, deny with `DENY_CONTAINMENT`. If no containment policy is defined for the effect type, proceed.
 
-6. **Inbound response scanning (optional, implementation-defined).** Scan the downstream service's response before forwarding it to the agent. Detect poisoned responses (injected instructions, exfiltration payloads) that could steer the agent's subsequent behavior.
+6. **Content scanning (optional, implementation-defined).** Scan outbound request parameters for content-layer threats (prompt injection, data exfiltration markers, social engineering patterns). This layer is implementation-specific and not required by the base protocol.
 
-7. **Delta detection update.** Feed the (permitted) action into the session delta detector. If the detector flags anomalous drift, escalate per deployment policy (alert, throttle, or halt).
+7. **Forward or deny.** If all checks pass, forward the request to the downstream service. If any check fails, return a structured error to the agent and log the denial.
 
-8. **Ledger write.** Write the enforcement decision (permit, deny, flag, or escalate) to the append-only ledger with full context.
+8. **Inbound response scanning (optional, implementation-defined).** Scan the downstream service's response before forwarding it to the agent. Detect poisoned responses (injected instructions, exfiltration payloads) that could steer the agent's subsequent behavior.
+
+9. **Delta detection update.** Feed the (permitted) action into the session delta detector. If the detector flags anomalous drift, escalate per deployment policy (alert, throttle, or halt).
+
+10. **Ledger write.** Write the enforcement decision (permit, deny, flag, or escalate) to the append-only ledger with full context.
 
 ### 4.2 Enforcement Decisions
 
@@ -239,10 +251,43 @@ purposes:
         methods: [DELETE]
         paths: ["*"]
 
+  approve-payments:
+    token_lifetime_seconds: 30
+    allowed:
+      - tool: payments-api
+        methods: [POST]
+        paths: ["/payments/approve"]
+        effect:
+          type: financial
+          unit: usd
+          extract: "$.amount"
+      - tool: payments-api
+        methods: [GET]
+        paths: ["/payments/*"]
+    denied:
+      - tool: payments-api
+        methods: [DELETE]
+        paths: ["*"]
+
 delta:
   enabled: true
   window_size: 50
   escalation: alert
+
+containment:
+  financial:usd:
+    session_limit: 100000.00
+    agent_limit: 50000.00
+    window_seconds: 3600
+    escalation: halt
+  outbound_comm:
+    session_limit: 20
+    agent_limit: 10
+    window_seconds: 3600
+    escalation: curtail
+  data_delete:
+    session_limit: 0
+    escalation: halt
 ```
 
 ### 5.2 Policy Evaluation Rules
@@ -303,6 +348,132 @@ The escalation ladder is graduated. A single delta signal should not trigger a h
 
 ---
 
+## 6A. Aggregate Effect Containment
+
+The containment layer tracks the cumulative real-world effects of permitted actions and enforces aggregate thresholds across a session. It sits between the envelope check and the content-scanning step in the enforcement pipeline (Section 4.1, Steps 4-5).
+
+### 6A.1 Effect Classification
+
+Each action that passes the envelope check may carry an **effect annotation** in the policy file. The annotation classifies what the action does in the real world.
+
+#### Effect Type Taxonomy
+
+| Effect Type | Description | Unit | Examples |
+|-------------|-------------|------|----------|
+| `financial` | Commits, authorizes, or transfers monetary value | Currency amount | Payment approval, invoice creation, refund issuance |
+| `data_read` | Accesses records containing sensitive or regulated data | Record count | Patient record retrieval, customer PII lookup |
+| `data_write` | Creates or modifies records in a system of record | Record count | EHR documentation write, database update |
+| `data_delete` | Removes or marks records for deletion | Record count | Record purge, account deactivation |
+| `outbound_comm` | Sends a message to an external recipient | Message count | Email send, API callback, webhook fire |
+| `credential` | Creates, modifies, or exercises access credentials | Operation count | API key generation, permission grant |
+| `resource` | Provisions or deprovisions infrastructure | Resource count | VM creation, storage allocation |
+
+The taxonomy is extensible. Deployments add domain-specific effect types (e.g., `clinical_order` for healthcare, `trade_execution` for finance) in the policy file.
+
+#### Effect Annotation in Policy
+
+Effect annotations attach to individual rules in the envelope's `allowed` block:
+
+```yaml
+allowed:
+  - tool: payments-api
+    methods: [POST]
+    paths: ["/payments/approve"]
+    effect:
+      type: financial
+      unit: usd
+      extract: "$.amount"
+```
+
+The `extract` field uses JSONPath to pull the effect value from the request body. For non-JSON payloads, implementations may support XPath, regex, or custom extractors.
+
+Actions without an `effect` annotation pass through with no containment evaluation. The operator decides which actions carry effect annotations.
+
+### 6A.2 Session Effect Ledger
+
+The **session effect ledger** is a running tally of cumulative effects for each active session. It is distinct from the audit ledger (Section 7), which is append-only and forensic. The session effect ledger is a live counter used for enforcement decisions.
+
+```json
+{
+  "session_id": "abc-123",
+  "window_start": "2026-11-28T17:00:00.000Z",
+  "window_duration_seconds": 3600,
+  "effects": {
+    "financial:usd": {
+      "total": 150000.00,
+      "count": 3,
+      "agents": {
+        "agent-alpha": 50000.00,
+        "agent-beta": 50000.00,
+        "agent-gamma": 50000.00
+      }
+    }
+  }
+}
+```
+
+Properties:
+
+- **Session scope.** The ledger tracks effects across all agents operating under the same session ID. Multi-agent workflows that share a session ID share a containment boundary. Containment is per-session, not per-agent.
+- **Windowed.** Effects accumulate within a time window (operator-configured, default 1 hour). When the window expires, counters reset.
+- **Agent attribution.** The ledger tracks which agent contributed which portion of the aggregate, for forensics and per-agent sub-limits.
+- **Write-only for agents.** Agents cannot read the session effect ledger. An injected prompt cannot query cumulative state to calibrate below the threshold. The ledger is visible only to the gateway and to operators.
+
+### 6A.3 Containment Policies
+
+Containment policies define aggregate thresholds per effect type. They are evaluated after effect classification but before forwarding.
+
+```yaml
+containment:
+  financial:usd:
+    session_limit: 100000.00
+    agent_limit: 50000.00
+    window_seconds: 3600
+    escalation: halt
+```
+
+#### Evaluation Rules
+
+1. **Session limit.** If the cumulative effect across all agents in the session would exceed `session_limit` after this action, deny with `DENY_CONTAINMENT`.
+2. **Agent limit.** If this agent's cumulative effect would exceed `agent_limit`, deny with `DENY_CONTAINMENT_AGENT`.
+3. **Zero limit.** A `session_limit` of 0 is an absolute prohibition on that effect type, regardless of envelope permissions.
+4. **No policy = no limit.** If no containment policy is defined for an effect type, the effect is tracked (for forensics) but no threshold is enforced.
+
+#### Escalation
+
+Containment breaches use the same escalation ladder as delta detection (Section 6.3): alert, throttle, curtail, halt.
+
+### 6A.4 Multi-Agent Session Boundaries
+
+The containment boundary is the **session ID**. The orchestration layer controls session assignment when minting purpose tokens.
+
+| Pattern | Session Boundary | Use Case |
+|---------|-----------------|----------|
+| **Shared session** | All agents share one session ID | Tight coordination. Containment applies to the aggregate. |
+| **Isolated sessions** | Each agent gets its own session ID | Independent agents with independent budgets. |
+| **Hierarchical sessions** | Parent session with child sessions per agent | Per-agent budget AND workflow total budget. |
+
+### 6A.5 Interaction with Delta Detection
+
+Containment and delta detection are complementary:
+
+- **Containment** catches known-bad aggregates: "total payments exceed $100K." Deterministic. Requires operator-defined thresholds.
+- **Delta detection** catches unknown-bad patterns: "this session is concentrating on a single resource." Probabilistic. Does not require predefined thresholds.
+
+An action can pass containment but trigger a delta flag. An action can trigger containment but show no delta anomaly. Both signals feed the same escalation ladder.
+
+### 6A.6 OSSTMM Control Mapping
+
+| IBAE Component | OSSTMM Control Type | Function |
+|----------------|---------------------|----------|
+| Action Envelope (Section 4) | Subjugation | Restrict what the agent can do per action |
+| Delta Detection (Section 6) | Scrutiny | Monitor behavioral patterns for anomaly |
+| **Containment (Section 6A)** | **Containment** | **Restrict cumulative impact across actions and agents** |
+| Audit Ledger (Section 7) | Accountability | Forensic record of all enforcement decisions |
+| DPoP Binding (Section 3) | Authentication | Prove agent identity per request |
+
+---
+
 ## 7. Ledger Schema
 
 Every enforcement decision writes a ledger entry:
@@ -344,6 +515,31 @@ For denials:
   "enforcement_details": {
     "rule": "DELETE not in allowed methods for read-invoices",
     "policy_version": "1.0.0"
+  }
+}
+```
+
+For containment denials:
+
+```json
+{
+  "id": "ledger-entry-uuid",
+  "timestamp": "2026-11-28T17:15:00.000Z",
+  "session_id": "abc-123",
+  "agent_sub": "agent-gamma",
+  "purpose": "approve-payments",
+  "action": {
+    "tool": "payments-api",
+    "method": "POST",
+    "path": "/payments/approve"
+  },
+  "decision": "DENY_CONTAINMENT",
+  "enforcement_details": {
+    "effect_type": "financial:usd",
+    "effect_value": 50000.00,
+    "session_total_before": 100000.00,
+    "session_limit": 100000.00,
+    "breach": "session_limit"
   }
 }
 ```
@@ -410,7 +606,9 @@ When correctly deployed, IBAE provides:
 
 4. **Behavioral drift detection.** Session-level monitoring catches anomalous patterns that pass structural checks. The delta detector provides a second detection axis orthogonal to envelope enforcement.
 
-5. **Forensic completeness.** The append-only ledger provides a full, immutable record of every enforcement decision for post-incident analysis and compliance.
+5. **Aggregate effect containment.** Cumulative real-world effects (financial commitments, data access volume, outbound messages) are tracked across all agents in a session and enforced against operator-defined thresholds. The composition attack (multiple agents each acting within scope but producing an aggregate effect that exceeds operational boundaries) is caught at the containment layer before the boundary is breached.
+
+6. **Forensic completeness.** The append-only ledger provides a full, immutable record of every enforcement decision for post-incident analysis and compliance.
 
 ---
 
@@ -446,6 +644,8 @@ This specification defines the open protocol: token format, enforcement pipeline
 
 - Specific delta-detection algorithms
 - Content-scanning implementations
+- Session effect ledger storage backends (in-memory, Redis, distributed)
+- Effect extraction implementations beyond JSONPath
 - Production deployment architecture (load balancing, high availability, key rotation)
 - Multi-tenant isolation patterns
 - Pricing, licensing, or commercial terms for implementations
