@@ -4,7 +4,7 @@
 
 **Version:** 0.3 (Draft for Review)
 **Authors:** ISECOM / Griffin Cyber Solutions
-**License:** Creative Commons Attribution-ShareAlike 3.0 (CC BY-SA 3.0)
+**License:** Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0). See [LICENSE-SPECIFICATION](LICENSE-SPECIFICATION). Reference implementation code in this repository is licensed separately under Apache 2.0 (see [LICENSE](LICENSE)).
 **Status:** Draft
 **Changes from v0.2:** Added Continuous Governability as the foundational authorization model (Section 2.7). Added out-of-band freshness check and push-based revocation channel check as required gateway pipeline steps (Section 4.1 steps 3-4, renumbering subsequent steps). Added Section 4A defining the freshness-check protocol, push-based revocation channel, and failure-mode configuration. Added `freshness_uri` and `revocation_channel_id` conditional claims to the purpose token (Section 3.1). Added `freshness` and `revocation_channel` configuration blocks and per-purpose `consequential` flag to the policy file format (Section 5). Updated attribution.
 

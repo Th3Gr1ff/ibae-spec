@@ -78,8 +78,13 @@ This repository contains the open IBAE protocol specification and a reference im
 
 ## License
 
-This project is licensed under the Apache License 2.0. See [LICENSE](LICENSE) for details.
+This repository uses two licenses because it contains both a protocol specification document and reference-implementation code:
+
+- **Specification document** (`SPECIFICATION.md`): Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0). See [LICENSE-SPECIFICATION](LICENSE-SPECIFICATION). You may share, adapt, and build on the specification for any purpose including commercially, provided you give attribution and license any derivative specification under the same license.
+- **Reference implementation code and everything else** in this repository (`intentguard_ai/`, `intentguard_api/`, `mvp/`, `red_team/`, `tests/`, diagrams, supporting files): Apache License 2.0. See [LICENSE](LICENSE). You may use, modify, and distribute the code in open-source or proprietary products, provided you preserve copyright notices and retain the license.
+
+Both licenses require attribution. Neither grants trademark rights (see Trademarks below).
 
 ## Trademarks
 
-IntentGuard and IntentGuard AI are trademarks of Griffin Cyber Solutions. The Apache 2.0 license grants you rights to use, modify, and distribute the code in this repository. It does not grant rights to use the IntentGuard name, logo, or trademarks in derivative works, forks, or commercial products without written permission from Griffin Cyber Solutions.
+IntentGuard and IntentGuard AI are trademarks of Griffin Cyber Solutions. The licenses above grant you rights to use, modify, and distribute the code and specification in this repository. They do not grant rights to use the IntentGuard name, logo, or trademarks in derivative works, forks, or commercial products without written permission from Griffin Cyber Solutions. See [TRADEMARKS.md](TRADEMARKS.md) for details.
