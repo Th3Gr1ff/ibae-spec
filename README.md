@@ -78,12 +78,13 @@ This repository contains the open IBAE protocol specification and a reference im
 
 ## License
 
-This repository uses two licenses because it contains both a protocol specification document and reference-implementation code:
+This repository is dual-licensed. The split reflects that it contains both a protocol specification document and reference-implementation code, and that the code is offered under copyleft or commercial terms.
 
 - **Specification document** (`SPECIFICATION.md`): Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0). See [LICENSE-SPECIFICATION](LICENSE-SPECIFICATION). You may share, adapt, and build on the specification for any purpose including commercially, provided you give attribution and license any derivative specification under the same license.
-- **Reference implementation code and everything else** in this repository (`intentguard_ai/`, `intentguard_api/`, `mvp/`, `red_team/`, `tests/`, diagrams, supporting files): Apache License 2.0. See [LICENSE](LICENSE). You may use, modify, and distribute the code in open-source or proprietary products, provided you preserve copyright notices and retain the license.
+- **Reference-implementation code and everything else** in this repository (`intentguard_ai/`, `intentguard_api/`, `mvp/`, `red_team/`, `tests/`, diagrams, supporting files): GNU Affero General Public License v3.0 (AGPL-3.0) by default. See [LICENSE](LICENSE). You may use, modify, and distribute the code provided you release the complete corresponding source code of any product or service that incorporates it under the same license, including for network-accessible services (SaaS).
+- **Commercial license for the code**: Available from Griffin Cyber Solutions for organizations that cannot operate under AGPL-3.0's copyleft obligations, for example proprietary products, hosted services that do not wish to disclose source, or internal enterprise deployments that conflict with organizational policy on AGPL code. See [COMMERCIAL.md](COMMERCIAL.md) for details and contact.
 
-Both licenses require attribution. Neither grants trademark rights (see Trademarks below).
+Both open licenses require attribution. Neither the AGPL, CC BY-SA 4.0, nor any commercial license grants trademark rights (see Trademarks below).
 
 ## Trademarks
 
